@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<title>teach me · repaso</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Fraunces:ital,opsz,wght@0,9..144,500..700;1,9..144,400&family=JetBrains+Mono:wght@400;700&display=swap">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%23b4441b%22/%3E%3Cpath d=%22M9 22V10h7a5 5 0 0 1 0 10h-3%22 stroke=%22white%22 stroke-width=%223%22 fill=%22none%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/teachme.css">
+<script src="assets/teachme.js"></script>
+<script src="lessons/catalog.js"></script>
+</head>
+<body>
+<main class="wrap center" id="root"></main>
+<script>
+  TeachMe.topbar("rev");
+  const { h, md } = TeachMe;
+  const root = document.getElementById("root");
+  TeachMe.loadAll(() => {
+    const queue = TeachMe.dueCards();
+    const total = queue.length;
+    let i = 0;
+    function show() {
+      root.innerHTML = "";
+      if (i >= queue.length) {
+        root.append(h("div", { class: "card flash" },
+          h("div", { class: "front" }, total ? "Repaso de hoy terminado." : "No hay tarjetas para hoy."),
+          h("p", {}, total ? "Las que recordaste vuelven más tarde; las que no, mañana. Así se fija la memoria de largo plazo."
+                           : "Las tarjetas entran cuando completas un nivel de una lección, y vuelven mañana, en 3 días, en una semana…"),
+          h("div", { class: "row" }, h("a", { class: "btn primary", href: "index.html" }, "Ir a la biblioteca"))));
+        return;
+      }
+      const { key, card, lesson } = queue[i];
+      const back = h("div", { class: "back", hidden: true, html: md(card.a) });
+      const yes = h("button", { class: "btn primary", hidden: true, onclick: () => { TeachMe.grade(key, true); i++; show(); } }, "Me acordaba");
+      const no = h("button", { class: "btn", hidden: true, onclick: () => { TeachMe.grade(key, false); i++; show(); } }, "No me acordaba");
+      const reveal = h("button", { class: "btn primary", onclick: () => { back.hidden = false; reveal.hidden = true; yes.hidden = no.hidden = false; yes.focus(); } }, "Mostrar respuesta");
+      root.append(
+        h("div", { class: "qdots" }, queue.map((_, k) => h("i", { class: k <= i ? "on" : "" }))),
+        h("div", { class: "card flash" },
+          h("div", { class: "from" }, lesson.project + " · " + lesson.title),
+          h("div", { class: "front" }, card.q),
+          h("p", { class: "small muted" }, "Responde en tu cabeza antes de mirar. Ese esfuerzo es lo que hace que se quede."),
+          back, h("div", { class: "row" }, reveal, no, yes)));
+    }
+    show();
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{
+  "name": "teach-me",
+  "description": "teach-me: lessons and notes about what your AI assistant did",
+  "owner": { "name": "pacha2880" },
+  "plugins": [
+    {
+      "name": "teach-me",
+      "source": "./",
+      "description": "Printable notes with diagrams plus a clean interactive lesson, about any work or topic."
+    }
+  ]
+}

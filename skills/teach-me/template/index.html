@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<title>teach me · biblioteca</title>
+<meta name="claude:search" content="Biblioteca de lecciones que explican trabajo hecho con un asistente de IA: notas imprimibles con diagramas y una versión interactiva con tres profundidades, preguntas y repaso espaciado.">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Fraunces:ital,opsz,wght@0,9..144,500..700;1,9..144,400&family=JetBrains+Mono:wght@400;700&display=swap">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%23b4441b%22/%3E%3Cpath d=%22M9 22V10h7a5 5 0 0 1 0 10h-3%22 stroke=%22white%22 stroke-width=%223%22 fill=%22none%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/teachme.css">
+<script src="assets/teachme.js"></script>
+<script src="lessons/catalog.js"></script>
+</head>
+<body>
+<main id="root"></main>
+<footer class="wrap wide foot-note">Hecho con teach-me. Tu progreso se guarda solo en este navegador.</footer>
+<script>
+  TeachMe.topbar("lib");
+  TeachMe.loadAll(() => TeachMe.renderLibrary(document.getElementById("root")));
+</script>
+</body>
+</html>

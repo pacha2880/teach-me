@@ -1,0 +1,9 @@
+{
+  "name": "teach-me",
+  "version": "1.0.0",
+  "description": "Turns what your AI assistant did into a short lesson: printable notes with diagrams, plus a clean interactive version with spaced review.",
+  "author": { "name": "pacha2880" },
+  "repository": "https://github.com/pacha2880/teach-me",
+  "license": "MIT",
+  "keywords": ["learning", "lessons", "notes", "spaced-repetition", "explain"]
+}
