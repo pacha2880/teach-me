@@ -35,7 +35,14 @@ TeachMe.lesson({
 | 2 · Mecanismo | Cómo funciona, ~5 min | `steps` sobre el mismo dibujo o `compare`, y 1–2 actividades. |
 | 3 · A fondo | Bordes y porqués | `code` real, `callout` warn, y un `explain`. |
 
-Cada nivel tiene al menos una actividad (`quiz`, `order`, `match` o `explain`).
+Cada nivel tiene al menos una actividad (`quiz`, `order`, `match` o `explain`): es lo que abre el siguiente.
+No hay pestañas: se ve el nivel 1; abajo, «Seguir» se activa cuando el lector resolvió **bien** sus actividades, y
+al tocarlo el nivel siguiente aparece debajo. Por eso los bloques van ordenados por `depth` y cada nivel se apoya en
+el anterior. Lo respondido se guarda en el navegador y vuelve al recargar.
+
+Cuándo cuenta como resuelta: `quiz` al elegir la correcta (un error muestra su `why` y deja probar otra, sin revelar
+la correcta); `order` y `match` al completarlos; `explain` cuando la IA dice que captó la idea o cuando el lector abre
+la versión modelo (así nadie queda trabado sin IA).
 
 ## Bloques
 
@@ -54,10 +61,24 @@ separados por una línea en blanco.
 | `quiz` | `mode: predict\|check`, `q`, `options`, `answer`, `why?`, `explain` | Opción múltiple con feedback. |
 | `order` | `q`, `items` (en orden correcto), `explain?` | Ordenar 3–6 pasos. |
 | `match` | `q?`, `pairs: [[término, definición]]` | Emparejar 3–6 pares. |
-| `explain` | `q`, `model`, `checks?` | Explicarlo con tus palabras y comparar. |
+| `explain` | `q`, `model`, `checks?` | Explicarlo con tus palabras; una IA da feedback (abajo). |
 
 `flow`: `nodes: [{ id, label, note?, kind?: you|store|good|bad }]`, `edges: [{ from, to, label }]`. **Cada flecha
 lleva un verbo.** En `steps`, `on` lista ids de nodos y de flechas (`"from>to"`).
+
+### Feedback de IA en `explain`
+
+«Pedir feedback» manda la pregunta, `model`, `checks` y el texto del lector a una IA, que responde
+`{ok, feedback, got}` (`got`: qué `checks` mencionó; se marcan solos). Busca IA en este orden (`TM.ai` en
+`assets/teachme.js`):
+
+1. **Claude de la página**, si el sitio se publica como página de Claude con la capacidad `sample`: usa la cuenta
+   de quien la mira, sin claves.
+2. **Tu propia IA**: «Conectar tu propia IA» guarda en el navegador una clave de Anthropic (modelo por defecto
+   `claude-opus-5-5`) o de cualquier API compatible con OpenAI (OpenAI, OpenRouter, Gemini, Ollama local…).
+3. **Siempre**: «Copiar pedido», «Abrir Claude» o «Abrir ChatGPT», con el pedido listo para pegar en cualquier chat.
+
+Por eso `model` y `checks` tienen que ser concretos: son la vara con la que la IA mide.
 
 ## Reglas (de la investigación: Mayer, coherencia; Dunlosky et al., 2013)
 

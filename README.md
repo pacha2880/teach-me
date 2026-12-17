@@ -5,8 +5,9 @@
 
 - **Notas** para leer o imprimir (PDF): la idea en una frase, diagramas de cajas y flechas, el porqué, y al final
   un autoexamen con las respuestas aparte.
-- **Versión interactiva**, limpia: tres profundidades (mapa, mecanismo, a fondo), preguntas con respuesta al
-  instante y repaso espaciado.
+- **Versión interactiva**, limpia: empiezas por el mapa y, al responder bien, se abre el nivel siguiente
+  (mecanismo, a fondo). Lo que respondes queda guardado. Al explicar con tus palabras, una IA te da feedback: Claude,
+  tu propia clave (Anthropic u OpenAI-compatible) o cualquier chat de IA copiando el pedido. Y repaso espaciado.
 
 Funciona con **Claude Code** y **Codex**. Sin servidor, sin cuentas y sin dependencias: las lecciones son
 archivos en tu computadora (`~/teach-me`) y el sitio abre con doble clic.

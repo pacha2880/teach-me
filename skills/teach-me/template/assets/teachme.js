@@ -20,7 +20,14 @@
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* modo privado */ } };
   const today = () => new Date().toISOString().slice(0, 10);
   const addDays = (d, n) => new Date(Date.parse(d) + n * 864e5).toISOString().slice(0, 10);
-  const lessonState = (id) => (S.lessons[id] = S.lessons[id] || { depth: null, done: {}, completed: {} });
+  // done: bloques resueltos · completed: niveles terminados (fecha) · unlocked: hasta qué nivel se ve
+  // ans: lo que respondió en cada bloque, para que nada se pierda al recargar o seguir
+  const lessonState = (id) => {
+    const st = (S.lessons[id] = S.lessons[id] || {});
+    st.done = st.done || {}; st.completed = st.completed || {}; st.ans = st.ans || {};
+    if (!st.unlocked) st.unlocked = Math.max(1, st.depth || 1); // st.depth: el selector de antes
+    return st;
+  };
   TM.state = S;
   TM.save = save;
   TM.reset = () => { localStorage.removeItem(KEY); location.reload(); };
@@ -172,7 +179,7 @@
     h("div", { html: flowSVG(b, b.on) }),
     b.caption ? h("figcaption", { html: inline(b.caption) }) : null);
 
-  R.steps = (b) => {
+  R.steps = (b, ctx) => {
     let i = 0;
     const fig = h("div");
     const text = h("div", { class: "step-text prose", "aria-live": "polite" });
@@ -188,11 +195,13 @@
       prev.disabled = i === 0;
       next.disabled = i === b.steps.length - 1;
       next.textContent = i === b.steps.length - 1 ? "Fin" : "Siguiente →";
+      if (ctx && ctx.store && n !== start) ctx.store({ i });
     }
     const el = h("figure", { class: "card stepper" },
       h("span", { class: "label" }, b.title || "Paso a paso"), fig, text,
       h("div", { class: "controls" }, prev, dots, next));
-    go(0);
+    const start = (ctx && ctx.saved && ctx.saved.i) || 0;
+    go(start);
     return el;
   };
 
@@ -212,112 +221,316 @@
     h("span", { class: "label" }, b.title || "Vocabulario"),
     h("dl", { class: "terms" }, b.items.flatMap(([t, d]) => [h("dt", {}, t), h("dd", { html: inline(d) })])));
 
+  // Un error no revela la correcta: muestra por qué esa no, y deja probar otra.
+  // Se completa (y suma para desbloquear el siguiente nivel) solo al dar con la correcta.
   R.quiz = (b, ctx) => {
+    const a = { tried: ((ctx.saved && ctx.saved.tried) || []).slice() };
     const fb = h("div", { class: "feedback", hidden: true, "aria-live": "polite" });
     const opts = b.options.map((o, k) => h("button", { class: "opt", onclick: () => pick(k) },
       h("span", { class: "k" }, "ABCDEFG"[k]), h("span", { html: inline(o) })));
-    function pick(k) {
+    function pick(k, restoring) {
+      if (!a.tried.includes(k)) a.tried.push(k);
+      if (!restoring) ctx.store(a);
       const ok = k === b.answer;
-      opts.forEach((o, j) => { o.disabled = true; if (j === b.answer) o.classList.add("right"); });
-      if (!ok) opts[k].classList.add("wrong");
+      opts[k].disabled = true;
+      opts[k].classList.add(ok ? "right" : "wrong");
+      if (ok) opts.forEach((o) => (o.disabled = true));
       fb.hidden = false;
       fb.className = "feedback " + (ok ? "good" : "bad");
       const why = b.why && b.why[k] ? md(b.why[k]) : "";
-      fb.innerHTML = '<strong class="v">' + (ok ? (b.mode === "predict" ? "¡Bien predicho!" : "Correcto.") : (b.mode === "predict" ? "Casi todos lo predicen así. Mira por qué:" : "No. La correcta está en verde.")) + "</strong>" + why + md(b.explain);
-      ctx.complete();
+      fb.innerHTML = ok
+        ? '<strong class="v">' + (b.mode === "predict" && a.tried.length === 1 ? "¡Bien predicho!" : "Correcto.") + "</strong>" + why + md(b.explain)
+        : '<strong class="v">' + (b.mode === "predict" ? "Casi todos lo predicen así, pero no." : "Esa no.") + "</strong>" + why + "<p>Prueba otra.</p>";
+      if (ok && !restoring) ctx.complete();
     }
+    a.tried.forEach((k) => pick(k, true));
     return h("div", { class: "card" },
       h("span", { class: "label" }, b.mode === "predict" ? "Predice antes de seguir" : "Comprueba"),
       h("div", { class: "q", html: inline(b.q) }), h("div", { class: "opts" }, opts), fb);
   };
 
   R.order = (b, ctx) => {
-    let tries = 0;
+    const sv = ctx.saved || {};
+    let tries = sv.tries || 0;
     let pool = shuffle(b.items.map((t, k) => ({ t, k })), b.items.length * 13 + 5);
     if (pool.every((x, k) => x.k === k)) pool.reverse();
-    let ans = [];
+    // lo que ya había puesto en la lista vuelve a su lugar
+    let ans = (sv.ans || []).map((k) => pool.find((x) => x.k === k)).filter(Boolean);
+    pool = pool.filter((x) => !ans.includes(x));
+    const keep = () => ctx.store({ ans: ans.map((x) => x.k), tries, ok: !!sv.ok });
     const poolEl = h("div", { class: "pool" }), ansEl = h("div", { class: "answer-list" });
     const fb = h("div", { class: "feedback", hidden: true, "aria-live": "polite" });
-    const check = h("button", { class: "btn primary", onclick: verify, disabled: true }, "Comprobar");
+    const check = h("button", { class: "btn primary", onclick: () => verify(), disabled: true }, "Comprobar");
     function draw(marks) {
       poolEl.innerHTML = ""; ansEl.innerHTML = "";
-      pool.forEach((x) => poolEl.append(h("button", { class: "item", onclick: () => { pool = pool.filter((y) => y !== x); ans.push(x); draw(); } }, x.t)));
+      pool.forEach((x) => poolEl.append(h("button", { class: "item", onclick: () => { pool = pool.filter((y) => y !== x); ans.push(x); keep(); draw(); } }, x.t)));
       ans.forEach((x, k) => ansEl.append(h("button", {
         class: "item" + (marks ? (x.k === k ? " right" : " wrong") : ""),
-        onclick: () => { if (marks && x.k === k) return; ans = ans.filter((y) => y !== x); pool.push(x); draw(); },
+        onclick: () => { if (sv.ok || (marks && x.k === k)) return; ans = ans.filter((y) => y !== x); pool.push(x); keep(); draw(); },
       }, x.t)));
       if (!ans.length) ansEl.append(h("span", { class: "hint" }, "Toca los pasos en el orden correcto…"));
-      check.disabled = pool.length > 0;
+      check.disabled = pool.length > 0 || !!sv.ok;
     }
-    function verify() {
-      tries++;
+    function verify(restoring) {
+      if (!restoring) tries++;
       const good = ans.every((x, k) => x.k === k);
       draw(true);
       fb.hidden = false;
       if (good) {
+        sv.ok = true;
         fb.className = "feedback good";
         fb.innerHTML = "<strong class='v'>Orden perfecto" + (tries > 1 ? " (intento " + tries + ")" : "") + ".</strong>" + md(b.explain);
         check.disabled = true;
-        ctx.complete();
+        if (!restoring) { keep(); ctx.complete(); }
       } else {
         fb.className = "feedback bad";
         fb.innerHTML = "<strong class='v'>Los rojos están fuera de lugar.</strong> Tócalos para devolverlos y vuelve a intentar.";
+        if (!restoring) keep();
       }
     }
-    draw();
+    if (sv.ok) verify(true); else draw();
     return h("div", { class: "card order" },
       h("span", { class: "label" }, "Juego · ordena"), h("div", { class: "q", html: inline(b.q || "Ordena los pasos") }),
       poolEl, ansEl, h("div", { class: "row" }, check), fb);
   };
 
   R.match = (b, ctx) => {
-    let sel = null, miss = 0, left = b.pairs.length;
+    const sv = ctx.saved || {};
+    const got = (sv.got || []).slice();
+    let sel = null, miss = sv.miss || 0, left = b.pairs.length;
+    const keep = () => ctx.store({ got, miss });
     const fb = h("div", { class: "feedback", hidden: true });
     const terms = b.pairs.map(([t], k) => h("button", { class: "tile term", onclick: (e) => choose(e.currentTarget, k), html: inline(t) }));
+    const defEls = [];
     const defs = shuffle(b.pairs.map(([, d], k) => ({ d, k })), b.pairs.length * 31).map(({ d, k }) =>
-      h("button", { class: "tile", onclick: (e) => tryDef(e.currentTarget, k), html: inline(d) }));
+      (defEls[k] = h("button", { class: "tile", onclick: (e) => tryDef(e.currentTarget, k), html: inline(d) })));
     function choose(el, k) {
       if (el.classList.contains("ok")) return;
       terms.forEach((t) => t.classList.remove("sel"));
       el.classList.add("sel"); sel = k;
     }
-    function tryDef(el, k) {
-      if (sel == null || el.classList.contains("ok")) return;
-      if (k === sel) {
-        el.classList.add("ok"); terms[k].classList.remove("sel"); terms[k].classList.add("ok");
-        el.disabled = terms[k].disabled = true; sel = null;
-        if (--left === 0) {
-          fb.hidden = false; fb.className = "feedback good";
-          fb.innerHTML = "<strong class='v'>Todo emparejado" + (miss ? " con " + miss + " error" + (miss > 1 ? "es" : "") : " sin errores") + ".</strong>" + md(b.explain);
-          ctx.complete();
-        }
-      } else {
-        miss++; el.classList.remove("no"); void el.offsetWidth; el.classList.add("no");
+    function pair(k, restoring) {
+      const el = defEls[k];
+      el.classList.add("ok"); terms[k].classList.remove("sel"); terms[k].classList.add("ok");
+      el.disabled = terms[k].disabled = true; sel = null;
+      if (!restoring) { got.push(k); keep(); }
+      if (--left === 0) {
+        fb.hidden = false; fb.className = "feedback good";
+        fb.innerHTML = "<strong class='v'>Todo emparejado" + (miss ? " con " + miss + " error" + (miss > 1 ? "es" : "") : " sin errores") + ".</strong>" + md(b.explain);
+        if (!restoring) ctx.complete();
       }
     }
+    function tryDef(el, k) {
+      if (sel == null || el.classList.contains("ok")) return;
+      if (k === sel) pair(k);
+      else { miss++; keep(); el.classList.remove("no"); void el.offsetWidth; el.classList.add("no"); }
+    }
+    got.forEach((k) => defEls[k] && pair(k, true));
     return h("div", { class: "card match" },
       h("span", { class: "label" }, "Juego · empareja"), h("div", { class: "q", html: inline(b.q || "Une cada término con lo que significa") }),
       h("div", { class: "cols" }, h("div", { class: "col" }, terms), h("div", { class: "col" }, defs)), fb);
   };
 
+  // Escribes, una IA te devuelve feedback (TM.ai: Claude de la página, tu propia IA, o cualquier IA
+  // copiando el pedido). Se completa cuando la IA dice que captaste la idea o cuando abres la versión modelo:
+  // si no hay ninguna IA a mano, nunca te quedas trabado.
   R.explain = (b, ctx) => {
     const key = ctx.lesson.id + ":" + ctx.key;
+    const a = Object.assign({ checks: [] }, ctx.saved);
     const ta = h("textarea", { placeholder: "Escríbelo como si se lo contaras a un amigo. No mires arriba.", "aria-label": "Tu explicación" });
     ta.value = S.notes[key] || "";
     ta.addEventListener("input", () => { S.notes[key] = ta.value; save(); });
+    const boxes = (b.checks || []).map((c, i) => h("input", { type: "checkbox", onchange: () => { a.checks[i] = boxes[i].checked; ctx.store(a); } }));
+    boxes.forEach((x, i) => (x.checked = !!a.checks[i]));
     const model = h("div", { class: "model", hidden: true },
       h("div", { class: "callout idea" }, h("span", { class: "label" }, "Cómo lo diría Claude"), h("div", { class: "prose", html: md(b.model) })),
-      b.checks ? h("div", { class: "checks" }, h("p", { class: "small muted" }, "Marca lo que tu explicación sí mencionó:"),
-        b.checks.map((c) => h("label", {}, h("input", { type: "checkbox" }), h("span", { html: inline(c) })))) : null);
-    let warned = false;
-    const btn = h("button", { class: "btn primary", onclick: () => {
-      const wrote = ta.value.trim().length >= 15;
-      if (!wrote && !warned) { warned = true; btn.textContent = "Escribir es lo que fija el recuerdo · ¿ver igual?"; ta.focus(); return; }
-      model.hidden = false; btn.disabled = true; ctx.complete();
-    } }, "Comparar con la versión de Claude");
+      b.checks ? h("div", { class: "checks" }, h("p", { class: "small muted" }, "Lo que tu explicación sí mencionó:"),
+        b.checks.map((c, i) => h("label", {}, boxes[i], h("span", { html: inline(c) })))) : null);
+    const fbEl = h("div", { class: "feedback", hidden: true, "aria-live": "polite" });
+    const other = h("div", { class: "ai-other", hidden: true });
+    const ask = h("button", { class: "btn primary", onclick: () => askAI() }, a.fb ? "Volver a pedir feedback" : "Pedir feedback");
+    const show = h("button", { class: "btn ghost", onclick: () => reveal(true) }, "Ver la versión de Claude");
+    const otherBtn = h("button", { class: "linkish small", onclick: () => openOther() }, "Usar otra IA");
+    function reveal(complete) {
+      model.hidden = false; show.hidden = true;
+      if (!a.shown) { a.shown = true; ctx.store(a); }
+      if (complete) ctx.complete();
+    }
+    function showFb(f) {
+      fbEl.hidden = false;
+      fbEl.className = "feedback " + (f.ok ? "good" : "bad");
+      fbEl.innerHTML = "";
+      fbEl.append(h("strong", { class: "v" }, f.ok ? "Captaste la idea." : "Todavía no. Ajusta tu texto y vuelve a pedir feedback."),
+        h("p", { style: "margin:6px 0 0" }, f.feedback), // texto de la IA: siempre como texto, nunca HTML
+        f.via ? h("div", { class: "small muted", style: "margin-top:6px" }, "Feedback de " + f.via) : null);
+    }
+    function openOther(why) {
+      other.hidden = false;
+      other.innerHTML = "";
+      other.append(TM.ai.otherPanel(TM.ai.prompt(ctx.lesson, b, ta.value.trim(), false), why));
+    }
+    async function askAI() {
+      if (ta.value.trim().length < 15) {
+        fbEl.hidden = false; fbEl.className = "feedback"; fbEl.textContent = "Escribe una o dos frases primero: escribirlo es lo que fija el recuerdo.";
+        ta.focus(); return;
+      }
+      ask.disabled = true; ask.textContent = "Pensando…";
+      try {
+        const r = await TM.ai.grade(ctx.lesson, b, ta.value.trim());
+        a.fb = r;
+        (r.got || []).forEach((i) => { if (boxes[i]) { boxes[i].checked = true; a.checks[i] = true; } });
+        ctx.store(a);
+        other.hidden = true;
+        showFb(r);
+        if (r.ok) { reveal(false); ctx.complete(); }
+      } catch (e) {
+        openOther(e && e.message);
+      } finally {
+        ask.disabled = false; ask.textContent = a.fb ? "Volver a pedir feedback" : "Pedir feedback";
+      }
+    }
+    if (a.fb) showFb(a.fb);
+    if (a.shown) reveal(false);
     return h("div", { class: "card explain" },
       h("span", { class: "label" }, "Explícalo con tus palabras"), h("div", { class: "q", html: inline(b.q) }),
-      ta, h("div", { class: "row" }, btn), model);
+      ta, h("div", { class: "row" }, ask, show, otherBtn), fbEl, other, model);
+  };
+
+  /* ---------- IA para el feedback ----------
+   * Orden: 1) Claude de la página (claude.use("sample"), cuando el sitio corre como página de Claude:
+   * gasta el uso de Claude de quien la mira, le pide permiso la primera vez); 2) tu propia IA, configurada
+   * en este navegador (clave de Anthropic o cualquier API compatible con OpenAI: OpenAI, OpenRouter,
+   * Gemini, Ollama…); 3) siempre: copiar el pedido y pegarlo en cualquier IA. */
+  const AIKEY = "teachme.ai";
+  const DEFAULT_CLAUDE = "claude-opus-5-5";
+  let sampleP = null, sampleOff = false;
+  const pageClaude = () => {
+    if (sampleOff || !window.claude || typeof window.claude.use !== "function") return Promise.resolve(null);
+    if (!sampleP) sampleP = Promise.resolve().then(() => window.claude.use("sample")).catch(() => null);
+    return sampleP;
+  };
+  const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r(null), ms))]);
+  const aiCfg = () => { try { return JSON.parse(localStorage.getItem(AIKEY) || "null"); } catch (e) { return null; } };
+  function parseJSON(t) {
+    t = String(t || "").trim();
+    try { return JSON.parse(t); } catch (e) { /* sigue */ }
+    const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/);
+    if (fence) try { return JSON.parse(fence[1]); } catch (e) { /* sigue */ }
+    const i = t.indexOf("{"), j = t.lastIndexOf("}");
+    if (i >= 0 && j > i) return JSON.parse(t.slice(i, j + 1));
+    throw new Error("La IA no respondió en el formato esperado.");
+  }
+  function norm(v, via) {
+    v = v || {};
+    return { ok: v.ok === true, feedback: String(v.feedback || "").trim() || "(sin comentario)", got: Array.isArray(v.got) ? v.got.map(Number) : [], via };
+  }
+  async function anthropic(prompt, c) {
+    const model = c.model || DEFAULT_CLAUDE;
+    const body = { model, max_tokens: 16000, messages: [{ role: "user", content: prompt }] };
+    const headers = {
+      "content-type": "application/json", "x-api-key": c.key, "anthropic-version": "2023-06-01",
+      "anthropic-dangerous-direct-browser-access": "true",
+    };
+    // si un clasificador rechaza el pedido, la API reintenta sola con otro modelo
+    if (model === DEFAULT_CLAUDE) { body.fallbacks = "default"; headers["anthropic-beta"] = "server-side-fallback-2026-07-01"; }
+    const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error("Anthropic: " + ((j.error && j.error.message) || "error " + r.status));
+    if (j.stop_reason === "refusal") throw new Error("Claude no quiso evaluar este texto.");
+    return (j.content || []).filter((x) => x.type === "text").map((x) => x.text).join("");
+  }
+  async function openaiLike(prompt, c) {
+    const headers = { "content-type": "application/json" };
+    if (c.key) headers.authorization = "Bearer " + c.key;
+    const r = await fetch(String(c.base || "").replace(/\/+$/, "") + "/chat/completions", {
+      method: "POST", headers, body: JSON.stringify({ model: c.model, messages: [{ role: "user", content: prompt }] }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error("Tu IA: " + ((j.error && (j.error.message || j.error)) || "error " + r.status));
+    return j.choices && j.choices[0] && j.choices[0].message ? j.choices[0].message.content : "";
+  }
+  const cfgLabel = (c) => c.provider === "anthropic" ? "tu clave de Anthropic (" + (c.model || DEFAULT_CLAUDE) + ")" : (c.model || "tu IA") + " · " + String(c.base || "").replace(/^https?:\/\//, "").split("/")[0];
+  const SAMPLE_MSG = {
+    not_granted: "No diste permiso a esta página para usar Claude.", sampling_disabled: "Claude no está disponible en esta cuenta.",
+    rate_limited: "Llegaste al límite de uso de Claude por ahora.", session_expired: "Tu sesión de Claude expiró: vuelve a entrar.",
+    refused: "Claude no quiso evaluar este texto.", invalid_json: "Claude respondió en otro formato. Prueba otra vez.",
+  };
+
+  TM.ai = {
+    config: aiCfg,
+    setConfig(c) { if (c) localStorage.setItem(AIKEY, JSON.stringify(c)); else localStorage.removeItem(AIKEY); },
+    // json=true: para evaluar en la página; false: el mismo pedido para pegar en cualquier chat de IA
+    prompt(L, b, text, json) {
+      const checks = (b.checks || []).map((c, i) => i + ". " + c.replace(/[*`]/g, "")).join("\n");
+      return [
+        "Eres un tutor cálido y honesto. Un estudiante explicó con sus palabras una idea de la lección «" + L.title + "».",
+        "", "Pregunta: " + b.q.replace(/[*`]/g, ""),
+        "", "Respuesta de referencia:", b.model,
+        checks ? "\nPuntos que una buena explicación menciona:\n" + checks : "",
+        "", "Explicación del estudiante:", '"""', text || "(pega aquí tu explicación)", '"""',
+        "",
+        "Juzga si capta la idea central; no exijas las mismas palabras ni todos los detalles. " +
+        "Feedback en español, de tú, en 2 a 4 frases: primero lo que entendió bien, luego lo que falta o está mal, concreto.",
+        json ? 'Responde solo con JSON: {"ok": true o false, "feedback": "…", "got": [números de los puntos que sí mencionó]}' : "",
+      ].join("\n");
+    },
+    async grade(L, b, text) {
+      const prompt = TM.ai.prompt(L, b, text, true);
+      let why = "";
+      const sample = await within(pageClaude(), 2500);
+      if (sample) {
+        try { return norm(await sample.json(prompt), "Claude"); } catch (e) {
+          if (["not_granted", "sampling_disabled", "not_declared", "capability_disabled", "capability_removed"].includes(e && e.code)) sampleOff = true;
+          why = SAMPLE_MSG[e && e.code] || "Claude no respondió.";
+        }
+      }
+      const c = aiCfg();
+      if (c && (c.provider === "anthropic" ? c.key : c.base && c.model)) {
+        const raw = c.provider === "anthropic" ? await anthropic(prompt, c) : await openaiLike(prompt, c);
+        return norm(parseJSON(raw), cfgLabel(c));
+      }
+      throw new Error(why || "Esta página no tiene una IA conectada.");
+    },
+    // El camino que siempre funciona: copiar el pedido a cualquier IA. Y el formulario para conectar la tuya.
+    otherPanel(prompt, why) {
+      const pre = h("pre", { class: "ai-prompt", tabindex: "0" }, prompt);
+      const open = (url) => (e) => { copy(prompt, e.currentTarget); window.open(url + encodeURIComponent(prompt), "_blank", "noopener"); };
+      return h("div", { class: "callout analogy" },
+        why ? h("p", { style: "margin:0 0 6px" }, h("strong", {}, why)) : null,
+        h("p", { style: "margin:0 0 8px" }, "Pide el feedback a cualquier IA: copia este pedido y pégalo en su chat."),
+        h("div", { class: "row", style: "margin:0 0 8px" },
+          h("button", { class: "btn small primary", onclick: (e) => copy(prompt, e.currentTarget) }, "Copiar pedido"),
+          h("button", { class: "btn small", onclick: open("https://claude.ai/new?q=") }, "Abrir Claude"),
+          h("button", { class: "btn small", onclick: open("https://chatgpt.com/?q=") }, "Abrir ChatGPT")),
+        h("details", {}, h("summary", { class: "small" }, "Ver el pedido"), pre),
+        TM.ai.setupForm());
+    },
+    setupForm() {
+      const c = aiCfg() || { provider: "anthropic" };
+      const prov = h("select", { "aria-label": "Proveedor" },
+        h("option", { value: "anthropic" }, "Claude (clave de API de Anthropic)"),
+        h("option", { value: "openai" }, "Compatible con OpenAI (OpenAI, OpenRouter, Gemini, Ollama…)"));
+      prov.value = c.provider;
+      const key = h("input", { type: "password", autocomplete: "off", placeholder: "Clave de API", "aria-label": "Clave de API" });
+      const model = h("input", { placeholder: "Modelo", "aria-label": "Modelo" });
+      const base = h("input", { placeholder: "URL base, p. ej. https://openrouter.ai/api/v1", "aria-label": "URL base", list: "tm-bases" });
+      const bases = h("datalist", { id: "tm-bases" }, ["https://api.openai.com/v1", "https://openrouter.ai/api/v1",
+        "https://generativelanguage.googleapis.com/v1beta/openai", "http://localhost:11434/v1"].map((u) => h("option", { value: u })));
+      key.value = c.key || ""; model.value = c.model || ""; base.value = c.base || "";
+      const msg = h("span", { class: "small muted" }, aiCfg() ? "Conectada: " + cfgLabel(aiCfg()) : "");
+      const sync = () => { base.hidden = prov.value !== "openai"; model.placeholder = prov.value === "anthropic" ? "Modelo (vacío = " + DEFAULT_CLAUDE + ")" : "Modelo (obligatorio)"; };
+      prov.addEventListener("change", sync); sync();
+      return h("details", { class: "ai-setup" }, h("summary", { class: "small" }, "Conectar tu propia IA (se guarda solo en este navegador)"),
+        h("div", { class: "ai-form" }, prov, key, model, base, bases,
+          h("div", { class: "row" },
+            h("button", { class: "btn small primary", onclick: () => {
+              TM.ai.setConfig({ provider: prov.value, key: key.value.trim(), model: model.value.trim(), base: base.value.trim() });
+              msg.textContent = "Guardada. Vuelve a pedir feedback.";
+            } }, "Guardar"),
+            h("button", { class: "btn small ghost", onclick: () => { TM.ai.setConfig(null); key.value = ""; msg.textContent = "Olvidada."; } }, "Olvidar"),
+            msg),
+          h("p", { class: "small muted", style: "margin:6px 0 0" }, "La clave queda en este navegador y solo viaja al proveedor que elijas. Dentro de la página de Claude no hace falta: usa tu cuenta.")));
+    },
   };
 
   /* ---------- página de lección ---------- */
@@ -332,8 +545,6 @@
     if (!L) { root.innerHTML = "<div class='wrap'><p>No encontré la lección <code>" + esc(id) + "</code>.</p><a href='index.html'>Volver</a></div>"; return; }
     document.title = L.title + " · teach me";
     const st = lessonState(id);
-    let depth = st.depth || 1;
-
     const head = h("div", { class: "wrap lesson-head" },
       h("div", { class: "meta" },
         L.project ? h("span", { class: "proj" }, L.project) : null,
@@ -344,64 +555,90 @@
       L.hook ? h("p", { class: "hook" }, L.hook) : null,
       L.answer ? h("p", { class: "answer", html: inline(L.answer) }) : null);
 
-    const btns = DEPTHS.map((d) => h("button", { class: "depth-btn d" + d.n, onclick: () => setDepth(d.n) },
-      h("b", {}, d.n + " · " + d.name), h("span", {}, (L.minutes && L.minutes[d.n] ? L.minutes[d.n] + " min · " : "") + d.hint)));
-    const bar = h("i"), plabel = h("div", { class: "progress-label" });
-    const depthEl = h("div", { class: "depth" }, h("div", { class: "wrap" },
-      h("div", { class: "depth-row", role: "group", "aria-label": "Profundidad" }, btns),
-      h("div", { class: "progress" }, bar), plabel));
-
+    // Sin pestañas: un nivel debajo del otro. El siguiente se abre con un botón que se activa
+    // cuando resolviste bien las actividades del nivel de arriba. Nada se vuelve a dibujar:
+    // lo que respondiste queda en pantalla (y en st.ans, para la próxima visita).
+    const levels = DEPTHS.map((d) => Object.assign({}, d, {
+      items: L.blocks.map((b, k) => ({ b, k })).filter(({ b }) => (b.depth || 1) === d.n),
+    })).filter((lv) => lv.items.length);
     const blocksEl = h("div", { class: "wrap blocks" });
     const endEl = h("div", { class: "wrap end" });
-    root.append(head, depthEl, blocksEl, endEl);
+    root.append(head, blocksEl, endEl);
+    let gate = null; // { lv, next, el, bar, label, btn }
 
-    function visible() { return L.blocks.map((b, k) => ({ b, k })).filter(({ b }) => (b.depth || 1) <= depth); }
-    function progress() {
-      const inter = visible().filter(({ b }) => INTERACTIVE.includes(b.type));
-      const done = inter.filter(({ k }) => st.done[k]).length;
-      bar.style.width = inter.length ? (100 * done) / inter.length + "%" : "100%";
-      plabel.innerHTML = "<span>" + done + " de " + inter.length + " actividades</span><span>" + (done === inter.length ? "Nivel " + depth + " completo ✓" : "Nivel " + depth) + "</span>";
-      if (inter.length && done === inter.length && !st.completed[depth]) {
-        for (let d = 1; d <= depth; d++) st.completed[d] = st.completed[d] || today();
-        addCards(L);
+    const acts = (lv) => lv.items.filter(({ b }) => INTERACTIVE.includes(b.type));
+    const doneIn = (lv) => acts(lv).filter(({ k }) => st.done[k]).length;
+
+    function levelCheck() {
+      levels.forEach((lv) => {
+        if (lv.n > st.unlocked || st.completed[lv.n] || doneIn(lv) < acts(lv).length) return;
+        st.completed[lv.n] = today();
+        if (acts(lv).length) addCards(L);
         save();
-        drawEnd(true);
-      }
-    }
-    function setDepth(n) {
-      depth = n; st.depth = n; save();
-      btns.forEach((b, k) => b.setAttribute("aria-pressed", String(k + 1 === n)));
-      draw();
-    }
-    function draw() {
-      blocksEl.innerHTML = "";
-      visible().forEach(({ b, k }) => {
-        const ctx = {
-          lesson: L, key: k,
-          complete: () => { if (!st.done[k]) { st.done[k] = true; save(); } progress(); },
-        };
-        const r = R[b.type];
-        const inner = r ? r(b, ctx) : h("pre", {}, "Bloque desconocido: " + b.type);
-        const wrapEl = h("section", { class: "block d" + (b.depth || 1) },
-          h("span", { class: "tag" }, "Nivel " + (b.depth || 1)), inner);
-        if (st.done[k] && INTERACTIVE.includes(b.type)) wrapEl.append(h("span", { class: "done-mark" }, "✓ hecho"));
-        blocksEl.append(wrapEl);
+        drawEnd();
       });
-      progress();
-      drawEnd(false);
+      if (gate) refreshGate();
+    }
+    function renderBlock(b, k) {
+      let wrapEl;
+      const mark = () => { if (wrapEl && !wrapEl.querySelector(":scope > .done-mark")) wrapEl.append(h("span", { class: "done-mark" }, "✓ hecho")); };
+      const ctx = {
+        lesson: L, key: k, saved: st.ans[k],
+        store: (v) => { st.ans[k] = v; save(); },
+        complete: () => { if (!st.done[k]) { st.done[k] = true; save(); } mark(); levelCheck(); },
+      };
+      const r = R[b.type];
+      wrapEl = h("section", { class: "block" }, r ? r(b, ctx) : h("pre", {}, "Bloque desconocido: " + b.type));
+      if (st.done[k] && INTERACTIVE.includes(b.type)) mark();
+      return wrapEl;
+    }
+    function drawLevel(i, reveal) {
+      const lv = levels[i];
+      const sec = h("div", { class: "level d" + lv.n + (reveal ? " reveal" : "") },
+        i > 0 ? h("div", { class: "level-head" }, h("b", {}, lv.name), h("span", {}, lv.hint)) : null,
+        lv.items.map(({ b, k }) => renderBlock(b, k)));
+      blocksEl.append(sec);
+      return sec;
+    }
+    function refreshGate() {
+      const { lv, next, bar, label, btn } = gate;
+      const total = acts(lv).length, done = doneIn(lv), ready = done === total;
+      bar.style.width = total ? (100 * done) / total + "%" : "100%";
+      label.textContent = ready ? "Listo: puedes seguir." : "Responde bien " + (total - done === 1 ? "la actividad que falta" : "las " + (total - done) + " actividades que faltan") + " para seguir.";
+      btn.disabled = !ready;
+      btn.classList.toggle("ready", ready);
+      btn.textContent = "Seguir: " + next.name + (L.minutes && L.minutes[next.n] ? " · " + L.minutes[next.n] + " min" : "") + " ↓";
+    }
+    function drawGate(i) {
+      const lv = levels[i], next = levels[i + 1];
+      const bar = h("i"), label = h("span", { class: "small muted", "aria-live": "polite" });
+      const btn = h("button", { class: "btn primary", onclick: () => {
+        gate.el.remove(); gate = null;
+        st.unlocked = next.n; save();
+        const sec = drawLevel(i + 1, true);
+        drawFrom(i + 1);
+        sec.scrollIntoView({ behavior: "smooth", block: "start" });
+      } });
+      const el = h("div", { class: "gate" }, h("div", { class: "progress" }, bar), h("div", { class: "row" }, btn, label));
+      blocksEl.append(el);
+      gate = { lv, next, el, bar, label, btn };
+      refreshGate();
+    }
+    // dibuja desde el nivel i (ya dibujado) hacia abajo: los ya abiertos, y la puerta del primero cerrado
+    function drawFrom(i) {
+      for (; i < levels.length - 1; i++) {
+        if (levels[i + 1].n > st.unlocked) { drawGate(i); return; }
+        drawLevel(i + 1, false);
+      }
     }
     function drawEnd() {
       endEl.innerHTML = "";
-      const nextDepth = depth < 3 ? DEPTHS[depth] : null;
       endEl.append(h("h2", {}, "Qué te llevas"));
       if (L.cards && L.cards.length) endEl.append(h("ul", { class: "takeaways" }, L.cards.map((c) => h("li", {}, h("b", { html: inline(c.q) }), h("span", { html: inline(c.a) })))));
       if (L.cards && L.cards.length) endEl.append(h("p", { class: "small muted" }, Object.keys(st.completed).length
         ? "Estas " + L.cards.length + " tarjetas ya están en tu repaso. Vuelven mañana, en 3 días y en una semana."
         : "Termina las actividades y estas tarjetas entran a tu repaso espaciado."));
-      const row = h("div", { class: "row" });
-      if (nextDepth) row.append(h("button", { class: "btn primary", onclick: () => { setDepth(nextDepth.n); window.scrollTo({ top: blocksEl.offsetTop - 140, behavior: "smooth" }); } }, "Profundizar: nivel " + nextDepth.n + " · " + nextDepth.name + " →"));
-      row.append(h("a", { class: "btn", href: "repaso.html" }, "Ir al repaso"));
-      endEl.append(row);
+      endEl.append(h("div", { class: "row" }, h("a", { class: "btn", href: "repaso.html" }, "Ir al repaso")));
       if (L.sources && L.sources.length) endEl.append(h("div", { class: "sources" }, h("h3", { style: "margin:26px 0 6px" }, "Fuentes"),
         L.sources.map((s) => h("a", { href: s.url, target: "_blank", rel: "noopener" }, (s.primary ? "★ " : "") + s.label))));
       const prompt = "/teach-me " + L.title + " — no me quedó claro: ";
@@ -410,7 +647,9 @@
         h("p", { style: "margin:0 0 8px" }, "Copia esto, pégalo en tu asistente (Claude Code o Codex) y completa la frase:"),
         h("pre", {}, prompt), h("div", { class: "row" }, askBtn)));
     }
-    setDepth(depth);
+    if (levels.length) { drawLevel(0, false); drawFrom(0); }
+    drawEnd();
+    levelCheck();
   };
 
   /* ---------- notas: la lección entera, sin juegos, lista para PDF ---------- */
